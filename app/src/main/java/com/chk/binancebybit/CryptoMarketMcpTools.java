@@ -33,6 +33,10 @@ public final class CryptoMarketMcpTools {
             case "bybit_market_scan": return marketScan();
             case "bybit_kline": return kline(args);
             case "bybit_orderbook": return orderbook(args);
+            case "bybit_instrument_rules": return new JSONObject().put("ok", true)
+                    .put("source", "Bybit EU public").put("symbol", symbol(args))
+                    .put("instruments", request("/v5/market/instruments-info?category=spot&symbol=" + symbol(args), 0)
+                            .getJSONObject("result").getJSONArray("list"));
             case "bybit_indicators": return indicators(args);
             case "bybit_exchange_time": return new JSONObject().put("ok", true)
                     .put("exchange", "Bybit EU")
@@ -110,8 +114,8 @@ public final class CryptoMarketMcpTools {
     private static String interval(JSONObject args) {
         String v = args.optString("interval", "60").trim();
         if (!(v.equals("1") || v.equals("5") || v.equals("15") ||
-                v.equals("60") || v.equals("240") || v.equals("D")))
-            throw new IllegalArgumentException("invalid_interval_1_5_15_60_240_D");
+                v.equals("60") || v.equals("240") || v.equals("D") || v.equals("W")))
+            throw new IllegalArgumentException("invalid_interval_1_5_15_60_240_D_W");
         return v;
     }
 

@@ -125,6 +125,21 @@ public final class CryptoUniversalAgent {
                 new JSONObject().put("password", password), null);
         String ownerToken = login.optString("access_token");
         if (ownerToken.isEmpty()) throw new IllegalStateException("Authentification PC refusée.");
+        JSONArray abilities = capabilities();
+        JSONObject registration = request("POST", "/api/apps",
+                new JSONObject().put("name", APP_NAME).put("capabilities", abilities), ownerToken);
+        String id = registration.getString("id");
+        String secret = registration.getString("secret");
+        if (!validIdentity(id, secret))
+            throw new IllegalStateException("L'identité Android fournie par le serveur est invalide.");
+        saveIdentity(context, new Identity(id, secret));
+        if (!prefs(context).edit().putBoolean("enabled", true).putLong("last_poll_ms", 0)
+                .remove("pairing_rejected").remove("last_error").remove("visual_caps_error")
+                .putBoolean("caps_universal_v0118", true).commit())
+            throw new java.io.IOException("Les réglages de connexion n'ont pas été enregistrés.");
+    }
+
+    private static JSONArray capabilities() throws Exception {
         JSONArray abilities = new JSONArray()
                 .put(new JSONObject().put("name", "portfolio_snapshot").put("readOnly", true)
                         .put("description", "Lecture des derniers portefeuilles locaux, sans clés API"))
@@ -143,7 +158,7 @@ public final class CryptoUniversalAgent {
                 .put(new JSONObject().put("name", "bybit_market_scan").put("readOnly", true)
                         .put("description", "Scanner toutes les paires Bybit EU Spot USDC classées par volume 24h"))
                 .put(new JSONObject().put("name", "bybit_kline").put("readOnly", true)
-                        .put("description", "Bougies Spot USDC; args symbol, interval=1/5/15/60/240/D, limit<=200"))
+                        .put("description", "Bougies Spot USDC; args symbol, interval=1/5/15/60/240/D/W, limit<=200"))
                 .put(new JSONObject().put("name", "bybit_orderbook").put("readOnly", true)
                         .put("description", "Carnet Bybit EU Spot USDC top 25; args symbol"))
                 .put(new JSONObject().put("name", "bybit_indicators").put("readOnly", true)
@@ -151,32 +166,22 @@ public final class CryptoUniversalAgent {
                 .put(new JSONObject().put("name", "bybit_exchange_time").put("readOnly", true)
                         .put("description", "Horloge publique de la plateforme Bybit EU"));
         addVisualCapabilities(abilities);
-        JSONObject registration = request("POST", "/api/apps",
-                new JSONObject().put("name", APP_NAME).put("capabilities", abilities), ownerToken);
-        String id = registration.getString("id");
-        String secret = registration.getString("secret");
-        if (!validIdentity(id, secret))
-            throw new IllegalStateException("L'identité Android fournie par le serveur est invalide.");
-        saveIdentity(context, new Identity(id, secret));
-        if (!prefs(context).edit().putBoolean("enabled", true).putLong("last_poll_ms", 0)
-                .remove("pairing_rejected").remove("last_error").remove("visual_caps_error")
-                .putBoolean("caps_visual_v0116", true).commit())
-            throw new java.io.IOException("Les réglages de connexion n'ont pas été enregistrés.");
+        UniversalAccountTools.addCapabilities(abilities);
+        return abilities;
     }
 
     /** Uses original app-scoped token. No administrator password or new registration needed. */
     private static void refreshCapabilitiesIfNeeded(Context context, String id, String secret) {
         SharedPreferences p = prefs(context);
-        if (p.getBoolean("caps_visual_v0116", false)) return;
+        if (p.getBoolean("caps_universal_v0118", false)) return;
         long now = System.currentTimeMillis();
-        if (now - p.getLong("last_visual_caps_attempt", 0) < 60L * 60 * 1000) return;
-        p.edit().putLong("last_visual_caps_attempt", now).apply();
+        if (now - p.getLong("last_universal_caps_attempt_v0118", 0) < 30_000L) return;
+        p.edit().putLong("last_universal_caps_attempt_v0118", now).apply();
         try {
-            JSONArray abilities = new JSONArray();
-            addVisualCapabilities(abilities);
+            JSONArray abilities = capabilities();
             request("PUT", "/api/agent/" + id + "/capabilities",
                     new JSONObject().put("capabilities", abilities), secret);
-            p.edit().putBoolean("caps_visual_v0116", true).remove("visual_caps_error").apply();
+            p.edit().putBoolean("caps_universal_v0118", true).remove("visual_caps_error").apply();
         } catch (Exception e) {
             // An older PC server will return 404 until updated; existing tools keep working.
             p.edit().putString("visual_caps_error", "Serveur PC à mettre à jour : " +
@@ -249,6 +254,7 @@ public final class CryptoUniversalAgent {
                 case "bybit_orderbook":
                 case "bybit_indicators":
                 case "bybit_exchange_time":
+                case "bybit_instrument_rules":
                     result = CryptoMarketMcpTools.execute(action, taskArgs);
                     break;
                 case "portfolio_snapshot":
@@ -267,12 +273,14 @@ public final class CryptoUniversalAgent {
                     result = botRulesSummary(context);
                     break;
                 default:
-                    result = new JSONObject().put("ok", false).put("error", "crypto_action_forbidden");
+                    result = UniversalAccountTools.supports(action)
+                            ? UniversalAccountTools.execute(context, action, taskArgs)
+                            : new JSONObject().put("ok", false).put("error", "crypto_action_forbidden");
             }
         } catch (Exception error) {
             result = new JSONObject().put("ok", false).put("error", "crypto_read_failed");
         }
-        // All actions only READ existing Android values; none can trade.
+        // Account tools are GET-only; no exchange credentials or trading actions are exposed.
         request("POST", "/api/agent/" + id + "/result",
                 new JSONObject().put("task_id", taskId).put("result", result), secret);
     }

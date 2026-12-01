@@ -197,6 +197,31 @@ class BinanceClient(
         return BinanceWorkspaceData(portfolio, snapshotJson, historyDisplay.toString(), buyCount)
     }
 
+    /** One bounded exchange read, no all-symbol history scan or order execution. */
+    fun universalRead(action: String, args: JSONObject): Any {
+        val symbol = if (action == "binance_live_wallet") null
+            else UniversalAccountTools.optionalSymbol(args) ?: throw IllegalArgumentException("symbol_required")
+        val params = linkedMapOf<String, String>()
+        val path = when (action) {
+            "binance_live_wallet" -> { params["omitZeroBalances"] = "true"; "/api/v3/account" }
+            "binance_live_orders" -> { params["symbol"] = symbol!!; "/api/v3/openOrders" }
+            "binance_live_executions" -> {
+                params["symbol"] = symbol!!
+                params["limit"] = args.optInt("limit", 30).coerceIn(1, 50).toString()
+                if (args.has("fromId")) {
+                    val id = args.optString("fromId")
+                    require(id.matches(Regex("[0-9]{1,19}"))) { "invalid_fromId" }
+                    params["fromId"] = id
+                }
+                "/api/v3/myTrades"
+            }
+            else -> throw IllegalArgumentException("unsupported_binance_read")
+        }
+        syncServerTime()
+        val raw = signedGet(path, params)
+        return if (action == "binance_live_wallet") JSONObject(raw) else JSONArray(raw)
+    }
+
     fun loadPortfolio(): PortfolioSnapshot = loadWorkspaceData().portfolio
 
     fun loadTrades(symbol: String, limit: Int = 100): List<TradeRow> {
@@ -319,6 +344,7 @@ class BinanceClient(
     private fun get(url: String, headers: Map<String, String>): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 12000
             readTimeout = 20000
             setRequestProperty("Accept", "application/json")

@@ -128,8 +128,10 @@ public final class CryptoUniversalActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.bybit.eu/"))));
         root.addView(text("Les fichiers restent protégés par Android. La vision, le clavier et la souris CHK nécessitent un accord séparé dans Accessibilité. L'agent MCP ne touche jamais aux autres applications.",12,MUTED,false));
         root.addView(text("Fonctions du MCP",18,FG,true));
-        root.addView(text("• Scanner toutes les paires Spot Bybit EU disponibles\n"+
-                "• Analyser les graphiques 1m, 5m, 15m, 1h, 4h et 1j\n"+
+        root.addView(text("• Lire les soldes, ordres, exécutions et frais réels depuis les clés locales\n"+
+                "• Consulter les données de comptabilité, alarmes, graphique et Tracking\n"+
+                "• Scanner toutes les paires Spot Bybit EU disponibles\n"+
+                "• Analyser les graphiques 1m, 5m, 15m, 1h, 4h, 1j et 1 semaine\n"+
                 "• RSI, EMA, MACD, ATR, Bollinger et tendances\n"+
                 "• Lire les actualités et pages financières publiques\n"+
                 "• Consulter le portefeuille local, le tracking et les diagnostics\n"+

@@ -152,6 +152,35 @@ class BybitClient(
         return BybitWorkspaceData(portfolio, snapshot, display.toString().trim(), buyCount, apiInfo.second)
     }
 
+    /** Fixed read-only routes: never accept a remote URL, method or signature payload. */
+    fun universalRead(action: String, args: JSONObject): JSONObject {
+        val params = linkedMapOf<String, String>()
+        val path = when (action) {
+            "bybit_live_wallet" -> {
+                params["accountType"] = "UNIFIED"
+                "/v5/account/wallet-balance"
+            }
+            "bybit_live_permissions" -> "/v5/user/query-api"
+            "bybit_live_orders", "bybit_order_history", "bybit_live_executions" -> {
+                params["category"] = "spot"
+                params["limit"] = args.optInt("limit", 30).coerceIn(1, if (action == "bybit_live_executions") 50 else 50).toString()
+                UniversalAccountTools.optionalSymbol(args)?.let { params["symbol"] = it }
+                UniversalAccountTools.cursor(args)?.let { params["cursor"] = it }
+                if (action != "bybit_live_orders") {
+                    UniversalAccountTools.historyWindow(args).forEach { (k, v) -> params[k] = v }
+                }
+                when (action) {
+                    "bybit_live_orders" -> { params["openOnly"] = "0"; "/v5/order/realtime" }
+                    "bybit_order_history" -> "/v5/order/history"
+                    else -> "/v5/execution/list"
+                }
+            }
+            else -> throw IllegalArgumentException("unsupported_bybit_read")
+        }
+        syncServerTime()
+        return signedGet(path, params).getJSONObject("result")
+    }
+
     fun loadApiInfo(): Pair<JSONObject, String> {
         val root = signedGet("/v5/user/query-api", linkedMapOf())
         val result = root.optJSONObject("result") ?: JSONObject()
@@ -262,13 +291,16 @@ class BybitClient(
     }
 
     private fun signedGet(path: String, params: LinkedHashMap<String, String>): JSONObject {
-        val query = params.entries.joinToString("&") { "${it.key}=${it.value}" }
+        val query = params.entries.joinToString("&") {
+            "${java.net.URLEncoder.encode(it.key, "UTF-8")}=${java.net.URLEncoder.encode(it.value, "UTF-8").replace("+", "%20")}"
+        }
         val timestamp = (System.currentTimeMillis() + serverOffsetMs).toString()
         val plain = timestamp + apiKey + recvWindow + query
         val signature = hmac(apiSecret, plain)
         val url = baseUrl + path + if (query.isBlank()) "" else "?$query"
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 10000
             readTimeout = 20000
             setRequestProperty("Accept", "application/json")
