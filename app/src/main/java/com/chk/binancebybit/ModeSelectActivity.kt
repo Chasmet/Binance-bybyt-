@@ -37,6 +37,10 @@ class ModeSelectActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (CryptoUniversalAgent.isEnabled(this)) {
+            runCatching { CryptoUniversalService.start(this) }
+                .onFailure { CryptoUniversalAgent.recordFailure(this, it) }
+        }
         setContentView(buildUi())
     }
 

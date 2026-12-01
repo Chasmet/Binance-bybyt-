@@ -24,6 +24,62 @@ public final class CryptoUniversalAgent {
     public static final String APP_NAME = "CHK Crypto Analyse 2";
     private static final String PREFS = "chk_universal_crypto";
     private static final String SECRET_KEY = "universal_crypto_app_secret";
+    private static final String IDENTITY_KEY = "universal_crypto_identity_v2";
+    static final long CONTACT_FRESH_MS = 45_000L;
+
+    private static final class Identity {
+        final String id, secret;
+        Identity(String id, String secret) { this.id = id; this.secret = secret; }
+    }
+
+    private static boolean validIdentity(String id, String secret) {
+        return id != null && id.matches("^[a-f0-9-]{36}$")
+                && secret != null && secret.startsWith("chkapp_");
+    }
+
+    /** Prefer one encrypted atomic record; legacy data is retained for migration. */
+    private static Identity identity(Context context) {
+        SecureStore store = new SecureStore(context.getApplicationContext());
+        String packed = store.get(IDENTITY_KEY);
+        if (!packed.isEmpty()) {
+            try {
+                JSONObject o = new JSONObject(packed);
+                String id = o.optString("id"), secret = o.optString("secret");
+                if (validIdentity(id, secret)) return new Identity(id, secret);
+            } catch (Exception ignored) { }
+        }
+        String id = prefs(context).getString("app_id", "");
+        String secret = store.get(SECRET_KEY);
+        return validIdentity(id, secret) ? new Identity(id, secret) : null;
+    }
+
+    private static void saveIdentity(Context context, Identity id) throws Exception {
+        SecureStore store = new SecureStore(context.getApplicationContext());
+        String encoded = new JSONObject().put("id", id.id).put("secret", id.secret).toString();
+        store.putDurable(IDENTITY_KEY, encoded);
+        if (!encoded.equals(store.get(IDENTITY_KEY)))
+            throw new java.io.IOException("L'identité locale n'a pas été sauvegardée.");
+    }
+
+    static boolean isContactFresh(long seen, long now) {
+        return seen > 0 && now >= seen && now - seen <= CONTACT_FRESH_MS;
+    }
+
+    static boolean isPairingRejected(int status) {
+        return status == 401 || status == 403 || status == 404;
+    }
+
+    public static boolean needsRePair(Context context) {
+        return prefs(context).getBoolean("pairing_rejected", false);
+    }
+
+    private static final class ServerHttpException extends java.io.IOException {
+        final int status;
+        ServerHttpException(int status) {
+            super("Serveur universel : HTTP " + status);
+            this.status = status;
+        }
+    }
     private static final int MAX_HOLDINGS = 35;
 
     private CryptoUniversalAgent() {}
@@ -33,10 +89,7 @@ public final class CryptoUniversalAgent {
     }
 
     public static boolean isPaired(Context context) {
-        String id = prefs(context).getString("app_id", "");
-        String secret = new SecureStore(context).get(SECRET_KEY);
-        return id != null && id.matches("^[a-f0-9]{36}$")
-                && secret != null && secret.startsWith("chkapp_");
+        return identity(context) != null;
     }
 
     public static boolean isEnabled(Context context) {
@@ -47,7 +100,12 @@ public final class CryptoUniversalAgent {
         SharedPreferences p = prefs(context);
         if (!isPaired(context)) return "Non appairé • mot de passe du serveur PC requis une seule fois";
         long seen = p.getLong("last_poll_ms", 0);
-        String state = isEnabled(context) ? "Surveillance activée" : "Surveillance arrêtée";
+        String state;
+        if (needsRePair(context)) state = "Association refusée par le serveur • réappairage nécessaire";
+        else if (!isEnabled(context)) state = "Surveillance arrêtée • identité conservée";
+        else if (p.getString("last_error", "").isEmpty() && isContactFresh(seen, System.currentTimeMillis()))
+            state = "Connecté • liaison MCP authentifiée";
+        else state = "Surveillance activée • reconnexion en cours";
         if (seen > 0) state += " • Dernier contact : " + new java.text.SimpleDateFormat(
                 "dd/MM HH:mm", java.util.Locale.FRANCE).format(new java.util.Date(seen));
         String error = p.getString("last_error", "");
@@ -58,7 +116,9 @@ public final class CryptoUniversalAgent {
     }
 
     /** Password is used transiently; only the app-scoped secret is stored. */
-    public static void pair(Context context, String password) throws Exception {
+    public static synchronized void pair(Context context, String password) throws Exception {
+        // Do not register another device for a normal reconnect or temporary outage.
+        if (isPaired(context) && !needsRePair(context)) return;
         if (password == null || password.length() < 16)
             throw new IllegalArgumentException("Copie le mot de passe administrateur depuis CHK SERVEUR PC UNIVERSEL.");
         JSONObject login = request("POST", "/api/login",
@@ -95,11 +155,13 @@ public final class CryptoUniversalAgent {
                 new JSONObject().put("name", APP_NAME).put("capabilities", abilities), ownerToken);
         String id = registration.getString("id");
         String secret = registration.getString("secret");
-        if (!id.matches("^[a-f0-9]{36}$") || !secret.startsWith("chkapp_"))
+        if (!validIdentity(id, secret))
             throw new IllegalStateException("L'identité Android fournie par le serveur est invalide.");
-        new SecureStore(context).put(SECRET_KEY, secret);
-        prefs(context).edit().putString("app_id", id).putString("last_error", "")
-                .putBoolean("caps_visual_v0116", true).apply();
+        saveIdentity(context, new Identity(id, secret));
+        if (!prefs(context).edit().putBoolean("enabled", true).putLong("last_poll_ms", 0)
+                .remove("pairing_rejected").remove("last_error").remove("visual_caps_error")
+                .putBoolean("caps_visual_v0116", true).commit())
+            throw new java.io.IOException("Les réglages de connexion n'ont pas été enregistrés.");
     }
 
     /** Uses original app-scoped token. No administrator password or new registration needed. */
@@ -134,25 +196,35 @@ public final class CryptoUniversalAgent {
 
     public static void enable(Context context, boolean enabled) {
         if (enabled && !isPaired(context)) throw new IllegalStateException("Appairage nécessaire.");
-        prefs(context).edit().putBoolean("enabled", enabled).apply();
+        if (!prefs(context).edit().putBoolean("enabled", enabled).commit())
+            throw new IllegalStateException("Impossible de sauvegarder le réglage de connexion.");
     }
 
     /** Runs from the service's dedicated background worker, never UI thread. */
-    public static void pollOnce(Context context) throws Exception {
+    public static synchronized void pollOnce(Context context) throws Exception {
         if (!isEnabled(context)) return;
-        String id = prefs(context).getString("app_id", "");
-        String secret = new SecureStore(context).get(SECRET_KEY);
-        if (id == null || !id.matches("^[a-f0-9]{36}$") || !secret.startsWith("chkapp_")) {
-            throw new IllegalStateException("Identité Android non appairée.");
-        }
+        Identity credentials = identity(context);
+        if (credentials == null) throw new IllegalStateException("Identité Android non appairée.");
+        String id = credentials.id, secret = credentials.secret;
+        // Migrate on the worker, never ask for the administrator password again.
+        if (new SecureStore(context.getApplicationContext()).get(IDENTITY_KEY).isEmpty())
+            saveIdentity(context, credentials);
         refreshCapabilitiesIfNeeded(context, id, secret);
-        JSONObject received = request("GET", "/api/agent/" + id + "/poll", null, secret);
+        JSONObject received;
+        try {
+            received = request("GET", "/api/agent/" + id + "/poll", null, secret);
+        } catch (ServerHttpException e) {
+            if (isPairingRejected(e.status)) prefs(context).edit().putBoolean("pairing_rejected", true).apply();
+            throw e;
+        }
+        if (received.has("error") || (received.has("ok") && !received.optBoolean("ok", false)))
+            throw new java.io.IOException("Le serveur a refusé la liaison MCP.");
         prefs(context).edit().putLong("last_poll_ms", System.currentTimeMillis())
-                .remove("last_error").apply();
+                .remove("pairing_rejected").remove("last_error").apply();
         JSONObject task = received.optJSONObject("task");
         if (task == null) return;
         String taskId = task.optString("id");
-        if (!taskId.matches("^[a-f0-9]{36}$")) throw new IllegalStateException("Identifiant de tâche invalide.");
+        if (!taskId.matches("^[a-f0-9-]{36}$")) throw new IllegalStateException("Identifiant de tâche invalide.");
         String action = task.optString("action");
         JSONObject result;
         try {
@@ -258,11 +330,12 @@ public final class CryptoUniversalAgent {
     }
 
     public static void testConnection(Context context) throws Exception {
-        JSONObject health = request("GET", "/health", null, null);
-        if (!"ok".equals(health.optString("status")))
-            throw new IllegalStateException("Le serveur universel n'est pas prêt.");
-        prefs(context).edit().putLong("last_check_ms", System.currentTimeMillis())
-                .remove("last_error").apply();
+        if (!isEnabled(context))
+            throw new IllegalStateException("Active le suivi permanent pour vérifier la liaison authentifiée.");
+        pollOnce(context);
+        if (!isEnabled(context) || !isContactFresh(prefs(context).getLong("last_poll_ms", 0), System.currentTimeMillis()))
+            throw new java.io.IOException("Connexion MCP non confirmée.");
+        prefs(context).edit().putLong("last_check_ms", System.currentTimeMillis()).apply();
     }
 
     private static JSONObject appDiagnostics(Context context) throws Exception {
@@ -321,7 +394,7 @@ public final class CryptoUniversalAgent {
             }
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300)
-                throw new java.io.IOException("Serveur universel : HTTP " + status + " (vérifie connexion et mot de passe).");
+                throw new ServerHttpException(status);
             try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[4096];
                 int n;

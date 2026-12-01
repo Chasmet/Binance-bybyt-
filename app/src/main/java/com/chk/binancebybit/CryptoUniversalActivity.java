@@ -29,6 +29,15 @@ public final class CryptoUniversalActivity extends Activity {
     private static final int GREEN=Color.rgb(57,197,128);
     private static final int BLUE=Color.rgb(93,148,255);
     private TextView status;
+    private TextView pairingHelp;
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean pairingInProgress, diagnosisInProgress;
+    private final Runnable refreshUi = new Runnable() {
+        @Override public void run() {
+            if (!pairingInProgress && !diagnosisInProgress) renderState();
+            uiHandler.postDelayed(this, 3000L);
+        }
+    };
     private EditText password;
     private Button pairing;
     private Button toggle;
@@ -43,7 +52,18 @@ public final class CryptoUniversalActivity extends Activity {
         drawUi();
     }
     @Override protected void onResume(){
-        super.onResume();renderState();
+        super.onResume();
+        if (CryptoUniversalAgent.isEnabled(this)) {
+            try { CryptoUniversalService.start(this); }
+            catch (Exception e) { CryptoUniversalAgent.recordFailure(this,e); }
+        }
+        renderState();
+        uiHandler.removeCallbacks(refreshUi);
+        uiHandler.postDelayed(refreshUi, 3000L);
+    }
+    @Override protected void onPause() {
+        uiHandler.removeCallbacks(refreshUi);
+        super.onPause();
     }
     private GradientDrawable rounded(int fill,int border){
         GradientDrawable d=new GradientDrawable();
@@ -80,7 +100,8 @@ public final class CryptoUniversalActivity extends Activity {
         cp.topMargin=dp(18);root.addView(card,cp);
         card.addView(text("Connexion de l'application au PC",19,FG,true));
         status=text("Vérification…",14,MUTED,false);card.addView(status);
-        card.addView(text("Une seule fois : copie le mot de passe administrateur dans CHK SERVEUR PC UNIVERSEL, puis colle-le ici.",13,MUTED,false));
+        pairingHelp=text("Première association : le mot de passe du serveur PC est nécessaire une seule fois.",13,MUTED,false);
+        card.addView(pairingHelp);
         password=new EditText(this);password.setTextColor(FG);password.setHintTextColor(MUTED);
         password.setHint("Mot de passe du serveur PC");
         password.setSingleLine(true);password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -124,7 +145,12 @@ public final class CryptoUniversalActivity extends Activity {
         if(status==null)return;
         status.setText(CryptoUniversalAgent.status(this));
         boolean paired=CryptoUniversalAgent.isPaired(this);
-        pairing.setText(paired?"Réappairer avec le serveur PC":"Appairer CHK Crypto");
+        boolean needsPassword = !paired || CryptoUniversalAgent.needsRePair(this);
+        password.setVisibility(needsPassword ? android.view.View.VISIBLE : android.view.View.GONE);
+        pairingHelp.setText(needsPassword
+                ? "Association initiale ou identité refusée : mot de passe administrateur requis une seule fois."
+                : "Identité conservée sur ce téléphone. La reconnexion ne demande aucun mot de passe.");
+        pairing.setText(needsPassword ? "Associer au serveur PC" : "Reconnecter automatiquement");
         toggle.setEnabled(paired);
         toggle.setText(CryptoUniversalAgent.isEnabled(this)?"Désactiver le suivi permanent":"Activer le suivi permanent");
         toggle.setBackground(rounded(CryptoUniversalAgent.isEnabled(this)?Color.rgb(115,65,65):GREEN,
@@ -153,24 +179,43 @@ public final class CryptoUniversalActivity extends Activity {
         }
     }
     private void pair(){
+        if (CryptoUniversalAgent.isPaired(this) && !CryptoUniversalAgent.needsRePair(this)) {
+            try {
+                CryptoUniversalAgent.enable(this,true);
+                CryptoUniversalService.start(this);
+                diagnose();
+            } catch (Exception e) {
+                CryptoUniversalAgent.recordFailure(this,e);
+                renderState();
+            }
+            return;
+        }
         String p=password.getText().toString();
         if(p.length()<16){
             Toast.makeText(this,"Colle le mot de passe CHK du PC (16 caractères minimum).",Toast.LENGTH_LONG).show();
             return;
         }
+        pairingInProgress=true;
         pairing.setEnabled(false);status.setText("Appairage HTTPS en cours…");
         new Thread(()->{
             try{
                 CryptoUniversalAgent.pair(getApplicationContext(),p);
                 runOnUiThread(()->{
                     password.setText("");
-                    Toast.makeText(this,"Appairage réussi !",Toast.LENGTH_SHORT).show();
+                    try {
+                        CryptoUniversalAgent.enable(this,true);
+                        CryptoUniversalService.start(this);
+                        diagnose();
+                    } catch (Exception e) {
+                        CryptoUniversalAgent.recordFailure(this,e);
+                        Toast.makeText(this,"Identité sauvegardée • suivi à redémarrer",Toast.LENGTH_LONG).show();
+                    }
                     renderState();
                 });
             }catch(Exception e){
                 runOnUiThread(()->new AlertDialog.Builder(this).setTitle("Connexion au PC impossible")
                     .setMessage(e.getMessage()).setPositiveButton("OK",null).show());
-            }finally{runOnUiThread(()->{pairing.setEnabled(true);renderState();});}
+            }finally{runOnUiThread(()->{pairingInProgress=false;pairing.setEnabled(true);if(!diagnosisInProgress)renderState();});}
         },"CHK-Crypto-Pair").start();
     }
     private void toggleMonitoring(){
@@ -189,15 +234,17 @@ public final class CryptoUniversalActivity extends Activity {
         }
     }
     private void diagnose(){
-        diagnose.setEnabled(false);status.setText("Test du serveur MCP…");
+        if (diagnosisInProgress) return;
+        diagnosisInProgress=true;
+        diagnose.setEnabled(false);status.setText("Test de la liaison MCP authentifiée…");
         new Thread(()->{
             try{
                 CryptoUniversalAgent.testConnection(getApplicationContext());
-                runOnUiThread(()->Toast.makeText(this,"Serveur MCP connecté",Toast.LENGTH_SHORT).show());
+                runOnUiThread(()->Toast.makeText(this,"Liaison MCP authentifiée et confirmée",Toast.LENGTH_SHORT).show());
             }catch(Exception e){
                 CryptoUniversalAgent.recordFailure(getApplicationContext(),e);
                 runOnUiThread(()->Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show());
-            }finally{runOnUiThread(()->{diagnose.setEnabled(true);renderState();});}
+            }finally{runOnUiThread(()->{diagnosisInProgress=false;diagnose.setEnabled(true);renderState();});}
         },"CHK-Crypto-Health").start();
     }
 }

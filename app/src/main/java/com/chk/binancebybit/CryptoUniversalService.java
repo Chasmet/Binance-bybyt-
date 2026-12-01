@@ -48,9 +48,16 @@ public final class CryptoUniversalService extends Service {
                         boolean visual = CryptoVisualAccessibilityService.optedIn(getApplicationContext())
                                 && CryptoVisualAccessibilityService.granted(getApplicationContext());
                         long now = System.currentTimeMillis();
-                        if (!visual && now - lastPassivePoll < 60000) return;
+                        // A 60-second gap could make the server mark an otherwise active worker offline.
+                        long interval = CryptoUniversalAgent.needsRePair(getApplicationContext()) ? 30_000L
+                                : (visual ? 3_000L : 10_000L);
+                        if (now - lastPassivePoll < interval) return;
                         lastPassivePoll = now;
-                        if (!isInternetAvailable()) return;
+                        if (!isInternetAvailable()) {
+                            CryptoUniversalAgent.recordFailure(getApplicationContext(),
+                                    new java.io.IOException("Internet indisponible • reconnexion automatique"));
+                            return;
+                        }
                         CryptoUniversalAgent.pollOnce(getApplicationContext());
                     } catch (Exception e) {
                         CryptoUniversalAgent.recordFailure(getApplicationContext(),e);

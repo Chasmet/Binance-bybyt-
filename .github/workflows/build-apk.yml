@@ -33,6 +33,9 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Test universal MCP connection policy
+        run: gradle :app:testDebugUnitTest --tests com.chk.binancebybit.CryptoUniversalConnectionTest --stacktrace
+
       - name: Fetch stable signing material from Render using GitHub OIDC
         if: env.HAS_STABLE_SIGNING == 'true'
         shell: bash

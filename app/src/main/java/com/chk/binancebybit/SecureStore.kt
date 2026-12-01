@@ -15,8 +15,18 @@ class SecureStore(context: Context) {
     private val alias = "chk_crypto_workspace_key"
 
     fun put(name: String, value: String) {
+        write(name, value, false)
+    }
+
+    /** Used for pairing credentials: verify the encrypted record is committed to disk. */
+    fun putDurable(name: String, value: String) {
+        write(name, value, true)
+    }
+
+    private fun write(name: String, value: String, durable: Boolean) {
         if (value.isBlank()) {
-            prefs.edit().remove(name).apply()
+            val edit = prefs.edit().remove(name)
+            if (durable) check(edit.commit()) { "Stockage sécurisé indisponible" } else edit.apply()
             return
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -26,7 +36,8 @@ class SecureStore(context: Context) {
         val packed = ByteArray(iv.size + encrypted.size)
         System.arraycopy(iv, 0, packed, 0, iv.size)
         System.arraycopy(encrypted, 0, packed, iv.size, encrypted.size)
-        prefs.edit().putString(name, Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
+        val edit = prefs.edit().putString(name, Base64.encodeToString(packed, Base64.NO_WRAP))
+        if (durable) check(edit.commit()) { "Stockage sécurisé indisponible" } else edit.apply()
     }
 
     fun get(name: String): String {
