@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
  * transfer, withdrawal, and signing are impossible through this agent.
  */
 public final class CryptoUniversalAgent {
-    public static final String BASE_URL = "https://chk-universal-1.taild9e4de.ts.net";
+    public static final String BASE_URL = ServerDirectory.PERSONAL;
     public static final String MCP_URL = BASE_URL + "/mcp";
     public static final String APP_NAME = "CHK Crypto Analyse 2";
     private static final String PREFS = "chk_universal_crypto";
@@ -201,7 +201,10 @@ public final class CryptoUniversalAgent {
 
     public static void enable(Context context, boolean enabled) {
         if (enabled && !isPaired(context)) throw new IllegalStateException("Appairage nécessaire.");
-        if (!prefs(context).edit().putBoolean("enabled", enabled).commit())
+        SharedPreferences p = prefs(context);
+        SharedPreferences.Editor change = p.edit().putBoolean("enabled", enabled);
+        if (enabled && !p.getBoolean("enabled", false)) change.remove("last_poll_ms").remove("last_error");
+        if (!change.commit())
             throw new IllegalStateException("Impossible de sauvegarder le réglage de connexion.");
     }
 
@@ -226,6 +229,7 @@ public final class CryptoUniversalAgent {
             throw new java.io.IOException("Le serveur a refusé la liaison MCP.");
         prefs(context).edit().putLong("last_poll_ms", System.currentTimeMillis())
                 .remove("pairing_rejected").remove("last_error").apply();
+        if (!isEnabled(context)) return; // A stop can race an in-flight poll.
         JSONObject task = received.optJSONObject("task");
         if (task == null) return;
         String taskId = task.optString("id");

@@ -169,19 +169,25 @@ object InAppUpdateManager {
                     val latest = root.optString("tag_name").removePrefix("v").trim()
                     val assets = root.optJSONArray("assets")
                     var stableUrl = ""
-                    var anyApkUrl = ""
                     if (assets != null) {
                         for (i in 0 until assets.length()) {
                             val a = assets.optJSONObject(i) ?: continue
                             val name = a.optString("name")
-                            if (!name.endsWith(".apk", ignoreCase = true)) continue
                             val url = a.optString("browser_download_url")
-                            if (url.isBlank()) continue
-                            if (anyApkUrl.isBlank()) anyApkUrl = url
-                            if (name.contains("stable", ignoreCase = true)) stableUrl = url
+                            if (name == "CHK-Crypto-v${latest}-stable.apk" && ServerDirectory.accepts(latest, url)) {
+                                stableUrl = url
+                                break
+                            }
                         }
                     }
-                    val apkUrl = stableUrl.ifBlank { anyApkUrl }
+                    val apkUrl = stableUrl
+                    if (apkUrl.isBlank()) {
+                        val message = "Aucun APK stable officiel pour cette version"
+                        prefs.edit().remove("latest_apk_url").remove("latest_version").putString("last_error", message).apply()
+                        result = CheckResult(installedVersionName(activity), null, false, message)
+                        if (force && showDialog) showToast(activity, message)
+                        return@use
+                    }
                     val notes = root.optString("body").trim().take(1800)
                     if (latest.isNotBlank()) {
                         prefs.edit()
@@ -238,7 +244,7 @@ object InAppUpdateManager {
         val version = prefs.getString("latest_version", "").orEmpty()
         val url = prefs.getString("latest_apk_url", "").orEmpty()
         val notes = prefs.getString("latest_notes", "").orEmpty()
-        if (version.isBlank() || url.isBlank()) return null
+        if (!ServerDirectory.accepts(version, url)) return null
         if (compareVersions(version, installedVersionName(context)) <= 0) return null
         return ReleaseInfo(version, url, notes)
     }
@@ -346,6 +352,7 @@ object InAppUpdateManager {
     }
 
     fun startBackgroundDownload(context: Context, release: ReleaseInfo): Long {
+        require(ServerDirectory.accepts(release.version, release.apkUrl)) { "Source APK non officielle" }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val oldId = prefs.getLong("download_id", -1L)
         if (oldId > 0L) {
@@ -539,7 +546,7 @@ object InAppUpdateManager {
             pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            pm.getPackageInfo(context.packageName, if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
         }
     }
 
@@ -548,7 +555,7 @@ object InAppUpdateManager {
             pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+            pm.getPackageArchiveInfo(path, if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
         }
     }
 

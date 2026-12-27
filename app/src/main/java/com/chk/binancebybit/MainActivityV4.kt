@@ -649,6 +649,7 @@ class MainActivityV4 : Activity() {
         val page = page()
         page.addView(sectionTitle("Réglages ${prettyExchange()}", "Connexion API et sécurité locale"))
 
+        page.addView(ServerPowerPanel(this))
         val isBinance = exchange == "BINANCE"
         page.addView(infoBanner(
             "Sécurité des clés",
