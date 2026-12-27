@@ -15,6 +15,9 @@ class RenderCryptoClient(
     context: Context,
     secureStore: SecureStore
 ) {
+    private val appContext = context.applicationContext
+    internal fun <T> withRoute(block: () -> T): T = RenderRoute.use(appContext,block)
+
     private val workspaceSync = WorkspaceSync(context.applicationContext, secureStore)
 
     data class RemoteWorkspaceData(
@@ -132,8 +135,9 @@ class RenderCryptoClient(
         )
     }
 
-    private fun post(path: String, body: JSONObject): JSONObject {
+    private fun post(path: String, body: JSONObject): JSONObject = withRoute {
         val connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 12_000
@@ -141,7 +145,7 @@ class RenderCryptoClient(
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
         }
-        return try {
+        try {
             val bytes = body.toString().toByteArray(StandardCharsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
@@ -169,6 +173,6 @@ class RenderCryptoClient(
     ) : IllegalStateException("Render $httpCode • $detail")
 
     companion object {
-        const val BASE_URL = "https://chk-binance-workspace-mcp.onrender.com"
+        const val BASE_URL = ServerDirectory.RENDER
     }
 }

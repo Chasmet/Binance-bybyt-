@@ -169,7 +169,7 @@ class RenderTradeOrdersPanel(
         button.isEnabled = false
         button.text = "VÉRIFICATION…"
         runAsync(
-            task = {
+            task = { renderClient.withRoute {
                 val claimed = proposalClient.claim(original.id)
                 try {
                     val result = renderClient.executeProposal(claimed.id)
@@ -189,7 +189,7 @@ class RenderTradeOrdersPanel(
                     }
                     throw error
                 }
-            },
+            } },
             success = { (claimed, result) ->
                 val title = when {
                     result.orderStatus.equals("Filled", true) -> "Ordre exécuté"
